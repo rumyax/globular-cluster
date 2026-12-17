@@ -1,7 +1,8 @@
 {
     "type": "module",
     "scripts": {
-        "server": "node ./src/server.js"
+        "server": "node ./src/server.js",
+        "video": "node ./src/video.js"
     },
     "dependencies": {
         "dotenv": "^17.2.3",

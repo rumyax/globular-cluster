@@ -2,10 +2,11 @@ import express from 'express';
 import multer from 'multer';
 import { config } from 'dotenv';
 import { WebSocketServer } from 'ws';
-import { cluster } from './cluster.js';
+import { Cluster } from './cluster.js';
 
 config({ path: './data/server.env' });
 const { PORT } = process.env;
+const cluster = new Cluster();
 const fps = 30; // frames sent to the viewers, independent of the simulation speed
 const app = express();
 app.use(express.json());

@@ -3,7 +3,7 @@ import { kernel } from './kernel.js';
 import { flag, partials, slot, views } from './shared.js';
 
 // [[ G = 1 ]] :: [[ dt = 1 ]] :: every thread owns the stars [lo, hi), all threads step in lockstep
-const { id, threads, count, softening, neighbors, paramsEvery, buffers } = workerData;
+const { id, threads, count, softening, neighbors, paramsEvery, stepsPerFrame, buffers } = workerData; // stepsPerFrame: 0 is no recording
 const control = new Int32Array(buffers.control);
 const { x, y, z, vx, vy, vz, ax, ay, az, mass, density, phase } = views(buffers.state, count);
 const partial = partials(buffers.partial, count, threads);
@@ -164,6 +164,7 @@ const decide = () => {
     let flags = 0;
     if (Atomics.load(control, slot.request)) flags |= flag.snapshot;
     if (time % paramsEvery === 0) flags |= flag.params;
+    if (stepsPerFrame && (time - workerData.time) % stepsPerFrame === 0) flags |= flag.record; // counted from the start of the run
     if (stop) flags |= flag.stop;
     Atomics.store(control, slot.flags, flags);
 };
@@ -176,13 +177,18 @@ const serve = flags => {
         const snapshot = phase.slice();
         parentPort.postMessage({ time, phase: snapshot }, [snapshot.buffer]);
     }
+
+    if (flags & flag.record) {
+        const frame = phase.slice(); // x, y, z, vx, vy, vz
+        parentPort.postMessage({ time, frame }, [frame.buffer]);
+    }
 };
 
 // kick-drift-kick leapfrog: the second half-kick uses the acceleration at the new positions
 interact();
 barrier();
 gather();
-let flags = flag.params;
+let flags = flag.params | (stepsPerFrame ? flag.record : 0); // the start is the first frame
 
 for (;;) {
     if (flags & flag.params) densities();
