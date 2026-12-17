@@ -24,3 +24,7 @@ button {
     color: rgb(255, 255, 50);
     background-color: rgb(255, 50, 0);
 }
+
+.div-text {
+    margin: 10px;
+}

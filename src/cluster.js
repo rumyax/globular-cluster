@@ -1,16 +1,45 @@
+import { readFileSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
 import { availableParallelism } from 'node:os';
 import { calc } from './calc.js';
-import { generate } from './model.js';
+import { collide, generate } from './model.js';
 import { controlSize, partialSize, slot, stateSize, views } from './shared.js';
-import conf from '../data/conf.json' with { type: 'json' };
 
-// softening: gravity of stars closer than this is smoothed out (src/kernel.js), it slows down relaxation and keeps the core from collapsing into a clump
-const { capacity, radius = 10000, softening = radius / 12, segregation = 0.35, threads = Math.max(1, availableParallelism() - 1) } = conf; // [[ G = 1 ]] :: [[ dt = 1 ]]
-if (Object.hasOwn(conf, 'softening') && !Object.hasOwn(conf, 'radius')) throw new Error('softening is a distance in the units of radius: set radius too');
-if (!(softening > 0)) throw new Error('softening must be positive');
 const neighbors = 30; // stars in a local density estimate
 const paramsEvery = 1000; // steps between updates of the density center and the half-mass radius
+const positive = value => Number.isFinite(value) && value > 0;
+const whole = value => Number.isSafeInteger(value) && value > 0;
+
+// data/conf.json, read anew at every reset, so it can be edited while the server runs [[ G = 1 ]] :: [[ dt = 1 ]]
+const settings = () => {
+    const conf = JSON.parse(readFileSync(new URL('../data/conf.json', import.meta.url), 'utf8'));
+    const { capacity, radius = 10000, softening, segregation = 0.35, threads = Math.max(1, availableParallelism() - 1), collision } = conf;
+    if (!whole(capacity)) throw new Error('capacity must be a positive integer');
+    if (!positive(radius)) throw new Error('radius must be positive');
+    if (softening !== undefined && !Object.hasOwn(conf, 'radius')) throw new Error('softening is a distance in the units of radius: set radius too');
+    if (softening !== undefined && !positive(softening)) throw new Error('softening must be positive');
+    if (!Number.isFinite(segregation)) throw new Error('segregation must be a number');
+    if (!whole(threads)) throw new Error('threads must be a positive integer');
+    return { capacity, radius, softening, segregation, threads, collision };
+};
+
+// softening: gravity of stars closer than this is smoothed out (src/kernel.js), it slows down relaxation and keeps the core from collapsing into a clump
+const fresh = {
+    cluster: ({ capacity, radius, softening = radius / 12, segregation }) =>
+        ({ time: 0, softening, stars: generate({ capacity, radius, softening, segregation }) }),
+
+    // the second cluster is as big as the first unless set; one softening for all the stars, by the smaller cluster
+    collision: ({ capacity, radius, softening, segregation, collision }) => {
+        if (!collision) throw new Error('collision is not set');
+        const second = { capacity, radius, ...collision };
+        if (!whole(second.capacity)) throw new Error('collision capacity must be a positive integer');
+        if (!positive(second.radius)) throw new Error('collision radius must be positive');
+        if (![second.distance, second.gap, second.velocity].every(Number.isFinite)) throw new Error('collision needs distance, gap and velocity');
+        softening ??= Math.min(radius, second.radius) / 12;
+        const stars = collide(generate({ capacity, radius, softening, segregation }), generate({ ...second, softening, segregation }), second);
+        return { time: 0, softening, stars };
+    }
+};
 
 // one run over a fixed set of stars, stepped by worker threads in shared memory
 class Simulation {
@@ -24,7 +53,7 @@ class Simulation {
     #stopping = null;
 
     // the same shape as an exported file
-    constructor({ time, softening, stars }) {
+    constructor({ time, softening, stars }, threads) {
         const count = stars.length, workers = Math.min(threads, count);
         this.softening = softening;
         this.masses = stars.map(star => star.mass);
@@ -128,12 +157,15 @@ class Simulation {
 class Cluster {
     display = { scale: 0, cell: 0, x: 0, y: 0, grid: true };
     #simulation;
+    #threads; // of the latest settings
     #loading = Promise.resolve();
 
-    constructor(capacity, radius) {
-        this.display.scale = 1000 / radius;
-        this.display.cell = radius / 5;
-        this.#simulation = new Simulation({ time: 0, softening, stars: generate({ capacity, radius, softening, segregation }) });
+    constructor() {
+        const conf = settings();
+        this.display.scale = 1000 / conf.radius;
+        this.display.cell = conf.radius / 5;
+        this.#threads = conf.threads;
+        this.#simulation = new Simulation(fresh.cluster(conf), this.#threads);
     }
 
     get meta() {
@@ -148,11 +180,18 @@ class Cluster {
     load = state => {
         const loading = this.#loading.then(async () => {
             await this.#simulation.stop();
-            this.#simulation = new Simulation(state);
+            this.#simulation = new Simulation(state, this.#threads);
         });
 
         this.#loading = loading.catch(() => {});
         return loading;
+    };
+
+    // starts over with a fresh cluster or collision of data/conf.json as it is now; if the file is wrong, the run goes on
+    reset = mode => {
+        const conf = settings(), state = fresh[mode](conf);
+        this.#threads = conf.threads;
+        return this.load(state);
     };
 
     frame = async () => {
@@ -166,4 +205,4 @@ class Cluster {
     };
 }
 
-export const cluster = new Cluster(capacity, radius);
+export const cluster = new Cluster();

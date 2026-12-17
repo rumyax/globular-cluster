@@ -26,6 +26,8 @@ const timeInput = document.getElementById('time-input');
 const hmrInput = document.getElementById('hmr-input');
 const importInput = document.getElementById('import-input');
 const exportButton = document.getElementById('export-button');
+const clusterButton = document.getElementById('cluster-button');
+const collisionButton = document.getElementById('collision-button');
 
 scaleInput.value = display.scale;
 scaleButton.onclick = async () => {
@@ -78,3 +80,11 @@ importInput.onchange = async e => {
 };
 
 exportButton.onclick = () => window.location.href = '/api/cluster/stars/';
+
+const reset = async mode => {
+    const response = await fetch('/api/cluster/reset/', { method: 'POST', headers, body: JSON.stringify({ mode }) });
+    if (!response.ok) alert(await response.json());
+};
+
+clusterButton.onclick = () => reset('cluster');
+collisionButton.onclick = () => reset('collision');

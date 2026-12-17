@@ -38,8 +38,22 @@ app.put('/api/cluster/stars/', upload.single('file'), async (req, res) => {
     if (!isState(state)) return res.status(400).json(false);
     const { time, softening, stars } = state;
     await cluster.load({ time, softening, stars });
-    const colors = JSON.stringify({ colors: cluster.colors });
-    for (const socket of socketServer.clients) socket.send(colors);
+    sendColors();
+    return res.status(200).json(true);
+});
+
+// a fresh cluster or a collision of data/conf.json; a wrong file is reported back as is
+app.post('/api/cluster/reset/', async (req, res) => {
+    const { mode } = req.body ?? {};
+    if (mode !== 'cluster' && mode !== 'collision') return res.status(400).json('mode is cluster or collision');
+
+    try {
+        await cluster.reset(mode);
+    } catch (error) {
+        return res.status(400).json(error.message);
+    }
+
+    sendColors();
     return res.status(200).json(true);
 });
 
@@ -61,6 +75,12 @@ app.put('/api/cluster/display/', (req, res) => {
 
 const server = app.listen(PORT, () => console.log(`Server is up and listening on port ${PORT}...`));
 const socketServer = new WebSocketServer({ server });
+
+// a new run has other stars
+const sendColors = () => {
+    const colors = JSON.stringify({ colors: cluster.colors });
+    for (const socket of socketServer.clients) socket.send(colors);
+};
 socketServer.on('connection', socket => {
     socket.on('error', console.error); // without a listener a malformed frame from a client crashes the server
     socket.send(JSON.stringify({ meta: cluster.meta, display: cluster.display, colors: cluster.colors }));

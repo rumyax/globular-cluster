@@ -6,8 +6,16 @@ import { kernel } from './kernel.js';
 // stationary in the common gravity of all the stars, softened the same way as in the simulation (Eddington's formula)
 
 const colors = [ // color distribution
-    'rgb(255, 0, 0)', 'rgb(255, 50, 0)', 'rgb(255, 100, 0)', 'rgb(255, 150, 0)', 'rgb(255, 200, 0)',
-    'rgb(255, 255, 50)', 'rgb(255, 255, 100)', 'rgb(255, 255, 150)', 'rgb(255, 255, 200)', 'rgb(255, 255, 255)'
+    'rgb(255, 0, 0)',
+    'rgb(255, 50, 0)',
+    'rgb(255, 100, 0)',
+    'rgb(255, 150, 0)',
+    'rgb(255, 200, 0)',
+    'rgb(255, 255, 50)',
+    'rgb(255, 255, 100)',
+    'rgb(255, 255, 150)',
+    'rgb(255, 255, 200)',
+    'rgb(255, 255, 255)'
 ];
 
 const grid = (from, to, count) => Array.from({ length: count }, (_, i) => from * (to / from) ** (i / (count - 1)));
@@ -107,6 +115,26 @@ const eddington = (c, { radii, psi, force }) => {
     };
 };
 
+// the center of mass at rest at the origin
+const center = stars => {
+    let clusterMass = 0, clusterImpulse = calc.null(), clusterMoment = calc.null();
+
+    for (const star of stars) {
+        clusterMass += star.mass;
+        clusterImpulse = calc.sum(clusterImpulse, calc.mul(star.velocity, star.mass));
+        clusterMoment = calc.sum(clusterMoment, calc.mul(star.position, star.mass));
+    }
+
+    const clusterVelocity = calc.div(clusterImpulse, clusterMass), clusterCenter = calc.div(clusterMoment, clusterMass);
+
+    for (const star of stars) {
+        star.velocity = calc.minus(star.velocity, clusterVelocity);
+        star.position = calc.minus(star.position, clusterCenter);
+    }
+
+    return stars;
+};
+
 export const generate = ({ capacity, radius, softening, segregation }) => {
     const masses = Array.from({ length: capacity }, () => Math.floor(Math.random() * 10) + 1); // mass distribution
     const clusterMass = masses.reduce((sum, mass) => sum + mass, 0), mean = clusterMass / capacity;
@@ -152,19 +180,15 @@ export const generate = ({ capacity, radius, softening, segregation }) => {
         return { mass, color: colors[mass - 1], position: sphere(abs), velocity: sphere(q * Math.sqrt(2 * psi)) };
     });
 
-    let clusterImpulse = calc.null(), clusterMoment = calc.null();
+    return center(stars);
+};
 
-    for (const star of stars) {
-        clusterImpulse = calc.sum(clusterImpulse, calc.mul(star.velocity, star.mass));
-        clusterMoment = calc.sum(clusterMoment, calc.mul(star.position, star.mass));
+// the second cluster is put at (distance, gap) from the first and moves along X with the velocity relative to it
+export const collide = (first, second, { distance, gap, velocity }) => {
+    for (const star of second) {
+        star.position = calc.sum(star.position, { x: distance, y: gap, z: 0 });
+        star.velocity = calc.sum(star.velocity, { x: velocity, y: 0, z: 0 });
     }
 
-    const clusterVelocity = calc.div(clusterImpulse, clusterMass), clusterCenter = calc.div(clusterMoment, clusterMass);
-
-    for (const star of stars) {
-        star.velocity = calc.minus(star.velocity, clusterVelocity);
-        star.position = calc.minus(star.position, clusterCenter);
-    }
-
-    return stars;
+    return center([...first, ...second]);
 };
