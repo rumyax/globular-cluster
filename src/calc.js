@@ -6,5 +6,3 @@ export const calc = {
     div: (vector, scalar) => ({ x: vector.x / scalar, y: vector.y / scalar, z: vector.z / scalar }),
     square: vector => vector.x ** 2 + vector.y ** 2 + vector.z ** 2
 };
-
-export const calcAbsDiff = (vector1, vector2) => calc.square(calc.minus(vector1, vector2)) ** 0.5;

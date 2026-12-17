@@ -1,133 +1,169 @@
-import { calc, calcAbsDiff } from './calc.js';
+import { Worker } from 'node:worker_threads';
+import { availableParallelism } from 'node:os';
+import { calc } from './calc.js';
+import { generate } from './model.js';
+import { controlSize, partialSize, slot, stateSize, views } from './shared.js';
 import conf from '../data/conf.json' with { type: 'json' };
 
-const { capacity, radius } = conf; // [[ G = 1 ]] :: [[ dt = 1 ]]
+// softening: gravity of stars closer than this is smoothed out (src/kernel.js), it slows down relaxation and keeps the core from collapsing into a clump
+const { capacity, radius = 10000, softening = radius / 12, segregation = 0.35, threads = Math.max(1, availableParallelism() - 1) } = conf; // [[ G = 1 ]] :: [[ dt = 1 ]]
+if (Object.hasOwn(conf, 'softening') && !Object.hasOwn(conf, 'radius')) throw new Error('softening is a distance in the units of radius: set radius too');
+if (!(softening > 0)) throw new Error('softening must be positive');
+const neighbors = 30; // stars in a local density estimate
+const paramsEvery = 1000; // steps between updates of the density center and the half-mass radius
+
+// one run over a fixed set of stars, stepped by worker threads in shared memory
+class Simulation {
+    meta = { mass: 0, time: 0, densityCenter: calc.null(), halfMassRadius: 0 };
+    #control;
+    #workers;
+    #exits;
+    #last; // latest snapshot: time and the x, y, z, vx, vy, vz blocks
+    #pending = null;
+    #resolve = null;
+    #stopping = null;
+
+    // the same shape as an exported file
+    constructor({ time, softening, stars }) {
+        const count = stars.length, workers = Math.min(threads, count);
+        this.softening = softening;
+        this.masses = stars.map(star => star.mass);
+        this.colors = stars.map(star => star.color);
+        this.meta.mass = this.masses.reduce((sum, mass) => sum + mass, 0);
+        this.meta.time = time;
+
+        const buffers = {
+            control: new SharedArrayBuffer(controlSize),
+            state: new SharedArrayBuffer(stateSize(count)),
+            partial: new SharedArrayBuffer(partialSize(count, workers))
+        };
+
+        const state = views(buffers.state, count);
+
+        stars.forEach(({ mass, position, velocity }, i) => {
+            state.x[i] = position.x;
+            state.y[i] = position.y;
+            state.z[i] = position.z;
+            state.vx[i] = velocity.x;
+            state.vy[i] = velocity.y;
+            state.vz[i] = velocity.z;
+            state.mass[i] = mass;
+        });
+
+        this.#control = new Int32Array(buffers.control);
+        this.#last = { time, phase: state.phase.slice() };
+
+        this.#workers = Array.from({ length: workers }, (_, id) => new Worker(new URL('./worker.js', import.meta.url), {
+            workerData: { id, threads: workers, count, time, softening, neighbors, paramsEvery, buffers }
+        }));
+
+        this.#exits = this.#workers.map(worker => new Promise(resolve => worker.once('exit', resolve)));
+
+        for (const worker of this.#workers) {
+            worker.on('message', this.#receive);
+
+            worker.on('error', error => { // the other threads would wait for it at the barrier forever
+                console.error(error);
+                process.exit(1);
+            });
+        }
+    }
+
+    #receive = message => {
+        if (message.phase) {
+            this.meta.time = message.time;
+            this.#settle(message);
+        } else Object.assign(this.meta, message); // densityCenter, halfMassRadius
+    };
+
+    #settle = snapshot => {
+        this.#last = snapshot;
+        const resolve = this.#resolve;
+        this.#pending = this.#resolve = null;
+        resolve?.(snapshot);
+    };
+
+    // a consistent state from the end of the current step
+    snapshot = () => {
+        if (this.#stopping) return Promise.resolve(this.#last);
+
+        return this.#pending ??= new Promise(resolve => {
+            this.#resolve = resolve;
+            Atomics.store(this.#control, slot.request, 1);
+        });
+    };
+
+    stop = () => this.#stopping ??= (async () => {
+        Atomics.store(this.#control, slot.stop, 1);
+        await Promise.all(this.#exits);
+        if (this.#resolve) this.#settle(this.#last);
+    })();
+
+    positions = phase => {
+        const count = this.masses.length, positions = new Float32Array(2 * count);
+
+        for (let i = 0; i < count; i++) {
+            positions[2 * i] = phase[i];
+            positions[2 * i + 1] = phase[count + i];
+        }
+
+        return positions;
+    };
+
+    // everything needed to go on with the run later: what export writes and import reads
+    state = ({ time, phase }) => {
+        const count = this.masses.length, at = (block, i) => phase[block * count + i];
+
+        const stars = this.masses.map((mass, i) => ({
+            mass,
+            color: this.colors[i],
+            position: { x: at(0, i), y: at(1, i), z: at(2, i) },
+            velocity: { x: at(3, i), y: at(4, i), z: at(5, i) }
+        }));
+
+        return { time, softening: this.softening, stars };
+    };
+}
 
 class Cluster {
-    meta = { mass: 0, time: 0, densityCenter: calc.null(), halfMassRadius: 0 };
     display = { scale: 0, cell: 0, x: 0, y: 0, grid: true };
-    stars = [];
+    #simulation;
+    #loading = Promise.resolve();
 
     constructor(capacity, radius) {
         this.display.scale = 1000 / radius;
         this.display.cell = radius / 5;
-
-        for (let i = 0; i < capacity; i++) {
-            const p = {
-                abs: Math.random() ** 0.7 * radius, // position distribution
-                lat: Math.random() * Math.PI,
-                lon: Math.random() * Math.PI * 2
-            };
-
-            const position = {
-                x: p.abs * Math.cos(p.lon) * Math.sin(p.lat),
-                y: p.abs * Math.sin(p.lon) * Math.sin(p.lat),
-                z: p.abs * Math.cos(p.lat)
-            };
-
-            const v = {
-                abs: 1 - p.abs / radius, // velocity distribution
-                lat: Math.random() * Math.PI,
-                lon: Math.random() * Math.PI * 2
-            };
-
-            const velocity = {
-                x: v.abs * Math.cos(v.lon) * Math.sin(v.lat),
-                y: v.abs * Math.sin(v.lon) * Math.sin(v.lat),
-                z: v.abs * Math.cos(v.lat)
-            };
-
-            const mass = Math.floor(Math.random() * 10) + 1; // mass distribution
-            let color;
-
-            switch (mass) { // color distribution
-                case 1: color = 'rgb(255, 0, 0)'; break;
-                case 2: color = 'rgb(255, 50, 0)'; break;
-                case 3: color = 'rgb(255, 100, 0)'; break;
-                case 4: color = 'rgb(255, 150, 0)'; break;
-                case 5: color = 'rgb(255, 200, 0)'; break;
-                case 6: color = 'rgb(255, 255, 50)'; break;
-                case 7: color = 'rgb(255, 255, 100)'; break;
-                case 8: color = 'rgb(255, 255, 150)'; break;
-                case 9: color = 'rgb(255, 255, 200)'; break;
-                case 10: color = 'rgb(255, 255, 255)'; break;
-            }
-
-            this.stars.push({ mass, color, position, velocity });
-        }
-
-        let clusterImpulse = calc.null();
-
-        for (let i = 0; i < this.stars.length; i++) {
-            this.meta.mass += this.stars[i].mass;
-            clusterImpulse = calc.sum(clusterImpulse, calc.mul(this.stars[i].velocity, this.stars[i].mass));
-        }
-
-        const clusterVelocity = calc.div(clusterImpulse, this.meta.mass);
-
-        for (let i = 0; i < this.stars.length; i++) {
-            this.stars[i].velocity = calc.minus(this.stars[i].velocity, clusterVelocity);
-        }
+        this.#simulation = new Simulation({ time: 0, softening, stars: generate({ capacity, radius, softening, segregation }) });
     }
 
-    attraction = (star1, star2, eps) => {
-        const diff = calc.minus(star2.position, star1.position);
-        return calc.div(calc.mul(diff, star1.mass * star2.mass), (calc.square(diff) + eps) ** 1.5);
+    get meta() {
+        return this.#simulation.meta;
+    }
+
+    get colors() {
+        return this.#simulation.colors;
+    }
+
+    // one at a time, otherwise two runs could start and one of them would never stop
+    load = state => {
+        const loading = this.#loading.then(async () => {
+            await this.#simulation.stop();
+            this.#simulation = new Simulation(state);
+        });
+
+        this.#loading = loading.catch(() => {});
+        return loading;
     };
 
-    step = eps => {
-        const force = this.stars.map(calc.null);
-
-        for (let i = 0; i < this.stars.length; i++) for (let j = i + 1; j < this.stars.length; j++) {
-            const f = this.attraction(this.stars[i], this.stars[j], eps);
-            force[i] = calc.sum(force[i], f);
-            force[j] = calc.minus(force[j], f);
-        }
-
-        for (let i = 0; i < this.stars.length; i++) {
-            const acceleration = calc.div(force[i], 2 * this.stars[i].mass);
-            this.stars[i].velocity = calc.sum(this.stars[i].velocity, acceleration);
-            this.stars[i].position = calc.sum(this.stars[i].position, this.stars[i].velocity);
-            this.stars[i].velocity = calc.sum(this.stars[i].velocity, acceleration);
-        }
-
-        this.meta.time++;
+    frame = async () => {
+        const simulation = this.#simulation, { phase } = await simulation.snapshot();
+        return { meta: simulation.meta, positions: simulation.positions(phase) };
     };
 
-    massDistances = position => this.stars.map(s => ({
-        mass: s.mass,
-        distance: calcAbsDiff(position, s.position)
-    })).sort((a, b) => a.distance - b.distance);
-
-    params = num => {
-        let maxDensity = -Infinity;
-
-        for (const star of this.stars) {
-            const neighbors = this.massDistances(star.position).slice(0, num);
-            const neighborsMass = neighbors.reduce((sum, neighbor) => sum + neighbor.mass, 0);
-            const neighborsDensity = neighborsMass / neighbors[num - 1].distance ** 3;
-
-            if (neighborsDensity > maxDensity) {
-                this.meta.densityCenter = { ...star.position };
-                maxDensity = neighborsDensity;
-            }
-        }
-
-        const massDistancesFromDensityCenter = this.massDistances(this.meta.densityCenter);
-        const halfMass = this.meta.mass / 2;
-        let sumMass = 0;
-
-        for (const md of massDistancesFromDensityCenter) {
-            sumMass += md.mass;
-
-            if (sumMass > halfMass) {
-                this.meta.halfMassRadius = md.distance;
-                break;
-            }
-        }
+    state = async () => {
+        const simulation = this.#simulation;
+        return simulation.state(await simulation.snapshot());
     };
-
-    json = () => JSON.stringify({ meta: this.meta, display: this.display, stars: this.stars });
 }
 
 export const cluster = new Cluster(capacity, radius);

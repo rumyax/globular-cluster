@@ -2,6 +2,12 @@ import { socket } from './socket.js';
 
 const method = 'PUT';
 const headers = { 'Content-Type': 'application/json' };
+const put = async body => {
+    const response = await fetch('/api/cluster/display/', { method, headers, body: JSON.stringify(body) });
+    if (!response.ok) alert('Invalid value');
+    return response.ok;
+};
+
 const displayResponse = await fetch('/api/cluster/display/');
 const display = await displayResponse.json();
 
@@ -24,7 +30,7 @@ const exportButton = document.getElementById('export-button');
 scaleInput.value = display.scale;
 scaleButton.onclick = async () => {
     const scale = Number(scaleInput.value);
-    await fetch('/api/cluster/display/', { method, headers, body: JSON.stringify({ scale }) });
+    if (!await put({ scale })) return;
     display.scale = scale;
 };
 
@@ -32,7 +38,7 @@ const gridInputValue = () => gridInput.value = display.grid ? 'E N A B L E D' : 
 gridInputValue();
 gridButton.onclick = async () => {
     const grid = !display.grid;
-    await fetch('/api/cluster/display/', { method, headers, body: JSON.stringify({ grid }) });
+    if (!await put({ grid })) return;
     display.grid = grid;
     gridInputValue();
 };
@@ -40,21 +46,21 @@ gridButton.onclick = async () => {
 cellInput.value = display.cell;
 cellButton.onclick = async () => {
     const cell = Number(cellInput.value);
-    await fetch('/api/cluster/display/', { method, headers, body: JSON.stringify({ cell }) });
+    if (!await put({ cell })) return;
     display.cell = cell;
 };
 
 xInput.value = display.x;
 xButton.onclick = async () => {
     const x = Number(xInput.value);
-    await fetch('/api/cluster/display/', { method, headers, body: JSON.stringify({ x }) });
+    if (!await put({ x })) return;
     display.x = x;
 };
 
 yInput.value = display.y;
 yButton.onclick = async () => {
     const y = Number(yInput.value);
-    await fetch('/api/cluster/display/', { method, headers, body: JSON.stringify({ y }) });
+    if (!await put({ y })) return;
     display.y = y;
 };
 
@@ -67,7 +73,8 @@ socket.init(() => {
 importInput.onchange = async e => {
     const formData = new FormData();
     formData.append('file', e.target.files[0]);
-    await fetch('/api/cluster/stars/', { method, body: formData });
+    const response = await fetch('/api/cluster/stars/', { method, body: formData });
+    if (!response.ok) alert('Not a cluster export');
 };
 
 exportButton.onclick = () => window.location.href = '/api/cluster/stars/';

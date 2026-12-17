@@ -1,51 +1,87 @@
 import express from 'express';
 import multer from 'multer';
 import { config } from 'dotenv';
-import { v4 as uuid } from 'uuid';
 import { WebSocketServer } from 'ws';
 import { cluster } from './cluster.js';
 
 config({ path: './data/server.env' });
 const { PORT } = process.env;
+const fps = 30; // frames sent to the viewers, independent of the simulation speed
 const app = express();
 app.use(express.json());
 app.use(express.static('./public/'));
-app.get('/api/cluster/stars/', (_req, res) => {
+app.get('/api/cluster/stars/', async (_req, res) => {
     res.setHeader('Content-Disposition', 'attachment; filename="cluster.json"');
     res.setHeader('Content-Type', 'application/json');
-    res.status(200).send(JSON.stringify(cluster.stars, null, 4));
+    res.status(200).send(JSON.stringify(await cluster.state(), null, 4));
 });
 
-const upload = multer({ storage: multer.memoryStorage() });
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 64 * 1024 * 1024 } });
+const isObject = value => typeof value === 'object' && value !== null;
+const isVector = vector => isObject(vector) && ['x', 'y', 'z'].every(axis => Number.isFinite(vector[axis]));
 
-app.put('/api/cluster/stars/', upload.single('file'), (req, res) => {
-    cluster.stars = JSON.parse(req.file.buffer.toString('utf8'));
-    cluster.meta.mass = cluster.stars.reduce((sum, star) => sum + star.mass, 0);
-    cluster.meta.time = 0;
-    cluster.params();
+const isStar = star => isObject(star) && Number.isFinite(star.mass) && star.mass > 0 &&
+    typeof star.color === 'string' && isVector(star.position) && isVector(star.velocity);
+
+const isState = state => isObject(state) && Number.isSafeInteger(state.time) && state.time >= 0 &&
+    Number.isFinite(state.softening) && state.softening > 0 && Array.isArray(state.stars) && state.stars.length > 0 && state.stars.every(isStar);
+
+app.put('/api/cluster/stars/', upload.single('file'), async (req, res) => {
+    let state;
+
+    try {
+        state = JSON.parse(req.file.buffer.toString('utf8'));
+    } catch {
+        return res.status(400).json(false);
+    }
+
+    if (!isState(state)) return res.status(400).json(false);
+    const { time, softening, stars } = state;
+    await cluster.load({ time, softening, stars });
+    const colors = JSON.stringify({ colors: cluster.colors });
+    for (const socket of socketServer.clients) socket.send(colors);
     return res.status(200).json(true);
 });
 
+const displayChecks = {
+    scale: value => Number.isFinite(value) && value > 0,
+    cell: value => Number.isFinite(value) && value >= 0,
+    x: Number.isFinite,
+    y: Number.isFinite,
+    grid: value => typeof value === 'boolean'
+};
+
 app.get('/api/cluster/display/', (_req, res) => res.status(200).json(cluster.display));
 app.put('/api/cluster/display/', (req, res) => {
+    const valid = Object.entries(req.body ?? {}).every(([key, value]) => Object.hasOwn(displayChecks, key) && displayChecks[key](value));
+    if (!valid) return res.status(400).json(false);
     cluster.display = { ...cluster.display, ...req.body };
     return res.status(200).json(true);
 });
 
 const server = app.listen(PORT, () => console.log(`Server is up and listening on port ${PORT}...`));
 const socketServer = new WebSocketServer({ server });
-const sockets = {};
 socketServer.on('connection', socket => {
-    const id = uuid();
-    sockets[id] = socket;
-    socket.on('close', () => delete sockets[id]);
+    socket.on('error', console.error); // without a listener a malformed frame from a client crashes the server
+    socket.send(JSON.stringify({ meta: cluster.meta, display: cluster.display, colors: cluster.colors }));
 });
 
-const pause = () => new Promise(resolve => setImmediate(resolve));
+let sending = false;
 
-while (true) {
-    if (!(cluster.meta.time % 1000)) cluster.params(30);
-    if (!(cluster.meta.time % 100)) for (const id in sockets) sockets[id].send(cluster.json());
-    cluster.step(0.01);
-    await pause();
-}
+setInterval(async () => {
+    if (sending || !socketServer.clients.size) return;
+    sending = true;
+
+    try {
+        const { meta, positions } = await cluster.frame();
+        const json = JSON.stringify({ meta, display: cluster.display });
+
+        for (const socket of socketServer.clients) {
+            if (socket.bufferedAmount > 4 * positions.byteLength) continue; // a slow viewer skips frames instead of piling them up
+            socket.send(json);
+            socket.send(positions);
+        }
+    } finally {
+        sending = false;
+    }
+}, 1000 / fps);
