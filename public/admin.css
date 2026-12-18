@@ -4,6 +4,9 @@ body {
     font-weight: bold;
     color: rgb(255, 255, 255);
     background: rgb(0, 0, 0);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
 }
 
 input, button {
@@ -27,4 +30,55 @@ button {
 
 .div-text {
     margin: 10px;
+}
+
+#profile-canvas {
+    flex: 1;
+    min-width: 0;
+    max-width: 900px;
+    aspect-ratio: 10 / 7;
+    max-height: calc(100vh - 26px); /* the whole chart in the window: margins of the body and the canvas */
+    margin: 5px 5px 5px 20px;
+}
+
+hr {
+    flex: 0 0 calc(100% + 16px); /* from edge to edge of the window, over the margins of the body */
+    margin: 5px -8px;
+    border: none;
+    border-top: 1px solid rgb(255, 255, 255);
+}
+
+.phase, .escapes, .radii, .segregation, .virials {
+    flex: 0 0 100%;
+}
+
+/* the two charts by distance side by side */
+.kinematics {
+    flex: 0 0 100%;
+    display: flex;
+}
+
+#anisotropy-canvas, #dispersion-canvas {
+    flex: 1;
+    min-width: 0;
+    height: 260px;
+    margin: 5px;
+}
+
+#phase-canvas, #escapes-canvas, #radii-canvas, #segregation-canvas, #virials-canvas {
+    display: block;
+    width: calc(100% - 10px);
+    height: 260px;
+    margin: 5px;
+}
+
+#phase-canvas {
+    height: 360px; /* many points */
+}
+
+/* the values of the lines of a chart at the start of the run -> now, in the colors of the lines */
+.values {
+    display: flex;
+    justify-content: space-evenly;
+    margin: 0 5px 5px;
 }

@@ -5,7 +5,7 @@ export const controlSize = Object.keys(slot).length * Int32Array.BYTES_PER_ELEME
 
 export const flag = { snapshot: 1, params: 2, stop: 4, record: 8 }; // what the sync point at the end of a step does
 
-const fields = ['x', 'y', 'z', 'vx', 'vy', 'vz', 'ax', 'ay', 'az', 'mass', 'density']; // one Float64 block per field
+const fields = ['x', 'y', 'z', 'vx', 'vy', 'vz', 'ax', 'ay', 'az', 'mass', 'density', 'potential']; // one Float64 block per field
 
 export const stateSize = count => fields.length * count * Float64Array.BYTES_PER_ELEMENT;
 

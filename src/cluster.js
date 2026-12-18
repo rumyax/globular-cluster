@@ -8,6 +8,8 @@ import { controlSize, partialSize, slot, stateSize, views } from './shared.js';
 
 const neighbors = 30; // stars in a local density estimate
 const paramsEvery = 1000; // steps between updates of the density center and the half-mass radius
+const samples = 100; // a history over the run keeps at most this many points, evenly over it
+const averaged = 10; // the profiles by distance and the lines over time are the means of this many updates: the core calms down 3 to 5 times
 const round = (value, digits) => Math.round(value * 10 ** digits) / 10 ** digits; // a recording keeps a position to a tenth, far below a pixel, and a velocity (~1 per step) to 4 digits
 const positive = value => Number.isFinite(value) && value > 0;
 const whole = value => Number.isSafeInteger(value) && value > 0;
@@ -45,9 +47,86 @@ const fresh = {
     }
 };
 
+const nothing = [Infinity, -Infinity]; // the least and the most of no values
+const widen = ([least, most], [low, high]) => [Math.min(least, low), Math.max(most, high)];
+
+// profiles of the same shells averaged shell by shell, the ones of as many shells as the latest
+const mean = profiles => {
+    const alike = profiles.filter(profile => profile.length === profiles.at(-1).length);
+    return profiles.at(-1).map((shell, s) => shell.map((_, k) => alike.reduce((sum, profile) => sum + profile[s][k], 0) / alike.length));
+};
+
+// each of the values as the mean of its latest ones: a short peak gets lower and a little later, the noise of the core a lot smaller
+const smoother = () => {
+    let latest = [];
+
+    return values => {
+        latest = [...latest, values].slice(-averaged);
+        return values.map((_, k) => latest.reduce((sum, row) => sum + row[k], 0) / latest.length);
+    };
+};
+
+// values over the run, evenly and few however long it is: once there are too many points, every other one goes and the step doubles;
+// a `ranged` history of one value keeps in a point also the least and the most of it since the point before, so a short peak is not lost:
+// of the value shown and of the raw ones behind it given after it
+class History {
+    points = []; // [time, ...values] or [time, value, least, most]: the even ones and the latest, a new array on every update
+    #even = []; // the start of the run and then every #every steps
+    #every = paramsEvery;
+    #ranged;
+    #since = nothing; // the least and the most since the last even point
+
+    constructor({ ranged = false } = {}) {
+        this.#ranged = ranged;
+    }
+
+    add = (time, ...values) => {
+        const since = this.#ranged ? widen(this.#since, [Math.min(...values), Math.max(...values)]) : nothing;
+        const point = this.#ranged ? [time, values[0], ...since] : [time, ...values];
+        const even = !this.#even.length || time % this.#every === 0;
+        this.#since = even ? nothing : since;
+        if (even) this.#even.push(point);
+        if (this.#even.length > samples) this.#thin();
+        this.points = this.#even.at(-1)[0] === time ? [...this.#even] : [...this.#even, point];
+    };
+
+    #thin = () => {
+        this.#every *= 2;
+        const kept = ([time], i) => !i || time % this.#every === 0;
+
+        if (!this.#ranged) {
+            this.#even = this.#even.filter(kept);
+            return;
+        }
+
+        let carry = nothing; // the range of the points that go, into the next one kept
+
+        this.#even = this.#even.flatMap((point, i) => {
+            const range = widen(carry, point.slice(2));
+            carry = kept(point, i) ? nothing : range;
+            return kept(point, i) ? [[point[0], point[1], ...range]] : [];
+        });
+
+        this.#since = widen(this.#since, carry);
+    };
+}
+
 // one run over a fixed set of stars, stepped by worker threads in shared memory
 class Simulation {
-    meta = { mass: 0, time: 0, densityCenter: calc.null(), halfMassRadius: 0 };
+    // virial: the virial ratio of the bound stars, 1 in equilibrium; energy: the change of the total energy since the start of the run, a share of it
+    meta = { mass: 0, time: 0, densityCenter: calc.null(), halfMassRadius: 0, escaped: { count: 0, mass: 0 }, virial: 0, energy: 0 };
+    profile = { start: null, now: null }; // [distance, density, dispersion, anisotropy] by shells, the means of the first updates and the latest
+    #firstProfiles = [];
+    #lastProfiles = [];
+    escapes = []; // [time, count, mass] of the escaped stars whenever they change, a new array then
+    escapedStars = []; // their indices, a new array when they change
+    #radii = new History(); // [time, radii with 10%, 50% and 90% of the bound mass]
+    #segregation = new History(); // [time, half-mass radii of the bound stars of masses 1–3, 4–7 and 8–10]
+    #virials = new History({ ranged: true }); // [time, virial ratio, the least and the most of it since the point before]
+    #smoothRadii = smoother(); // the lines over time but the escapes, these are counts of events
+    #smoothSegregation = smoother();
+    #smoothVirial = smoother();
+    #energy = null; // the total energy at the start of the run
     #control;
     #workers;
     #exits;
@@ -114,8 +193,33 @@ class Simulation {
         else if (message.phase) {
             this.meta.time = message.time;
             this.#settle(message);
-        } else Object.assign(this.meta, message); // densityCenter, halfMassRadius
+        } else {
+            const { time, profile, radii, segregation, energy, escapedStars, ...params } = message; // densityCenter, halfMassRadius, escaped, virial
+            const { count, mass } = params.escaped, last = this.escapes.at(-1);
+            this.#energy ??= energy;
+            Object.assign(this.meta, params, { energy: this.#energy ? (energy - this.#energy) / Math.abs(this.#energy) : 0 });
+            if (this.#firstProfiles.length < averaged) this.#firstProfiles.push(profile);
+            this.#lastProfiles = [...this.#lastProfiles, profile].slice(-averaged);
+            this.profile = { start: mean(this.#firstProfiles), now: mean(this.#lastProfiles) }; // a new object on every update
+            if (last?.[1] !== count || last?.[2] !== mass) this.escapes = [...this.escapes, [time, count, mass]];
+            if (escapedStars.length !== this.escapedStars.length || escapedStars.some((i, k) => i !== this.escapedStars[k])) this.escapedStars = escapedStars;
+            this.#radii.add(time, ...this.#smoothRadii(radii));
+            this.#segregation.add(time, ...this.#smoothSegregation(segregation));
+            this.#virials.add(time, ...this.#smoothVirial([params.virial]), params.virial); // the range of the raw ones keeps the peaks
+        }
     };
+
+    get radii() {
+        return this.#radii.points;
+    }
+
+    get segregation() {
+        return this.#segregation.points;
+    }
+
+    get virials() {
+        return this.#virials.points;
+    }
 
     #record = (directory, header) => {
         try {
@@ -178,6 +282,27 @@ class Simulation {
         return positions;
     };
 
+    // every star on the phase diagram, in a row: its distance from the center of mass of all the stars and its velocity along it, + outward;
+    // that center is at rest at the origin from the start of a run (the momentum is kept), unlike the density center it does not wander
+    // between two clusters before they merge; what is left of a cluster drifts off it slowly as the escaped stars carry their momentum away
+    radial = phase => {
+        const count = this.masses.length, radial = new Float32Array(2 * count), mass = this.meta.mass;
+        const [center, velocity] = [0, 3].map(block => {
+            const [x, y, z] = [0, 1, 2].map(axis => this.masses.reduce((sum, m, i) => sum + m * phase[(block + axis) * count + i], 0) / mass);
+            return { x, y, z };
+        });
+
+        for (let i = 0; i < count; i++) {
+            const dx = phase[i] - center.x, dy = phase[count + i] - center.y, dz = phase[2 * count + i] - center.z;
+            const ux = phase[3 * count + i] - velocity.x, uy = phase[4 * count + i] - velocity.y, uz = phase[5 * count + i] - velocity.z;
+            const r = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            radial[2 * i] = r;
+            radial[2 * i + 1] = r && (ux * dx + uy * dy + uz * dz) / r;
+        }
+
+        return radial;
+    };
+
     // everything needed to go on with the run later: what export writes and import reads
     state = ({ time, phase }) => {
         const count = this.masses.length, at = (block, i) => phase[block * count + i];
@@ -210,6 +335,30 @@ export class Cluster {
         return this.#simulation.meta;
     }
 
+    get profile() {
+        return this.#simulation.profile;
+    }
+
+    get escapes() {
+        return this.#simulation.escapes;
+    }
+
+    get escapedStars() {
+        return this.#simulation.escapedStars;
+    }
+
+    get radii() {
+        return this.#simulation.radii;
+    }
+
+    get segregation() {
+        return this.#simulation.segregation;
+    }
+
+    get virials() {
+        return this.#simulation.virials;
+    }
+
     get colors() {
         return this.#simulation.colors;
     }
@@ -234,7 +383,8 @@ export class Cluster {
 
     frame = async () => {
         const simulation = this.#simulation, { phase } = await simulation.snapshot();
-        return { meta: simulation.meta, positions: simulation.positions(phase) };
+        const { meta, profile, escapes, escapedStars, radii, segregation, virials } = simulation;
+        return { meta, positions: simulation.positions(phase), radial: simulation.radial(phase), profile, escapes, escapedStars, radii, segregation, virials };
     };
 
     state = async () => {

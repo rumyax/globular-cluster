@@ -82,25 +82,34 @@ const sendColors = () => {
     const colors = JSON.stringify({ colors: cluster.colors });
     for (const socket of socketServer.clients) socket.send(colors);
 };
-socketServer.on('connection', socket => {
+socketServer.on('connection', (socket, request) => {
     socket.on('error', console.error); // without a listener a malformed frame from a client crashes the server
-    socket.send(JSON.stringify({ meta: cluster.meta, display: cluster.display, colors: cluster.colors }));
+    socket.radial = new URL(request.url, 'http://localhost').searchParams.has('radial'); // the phase diagram of the admin page instead of the positions
+    const { meta, display, colors, profile, escapes, escapedStars, radii, segregation, virials } = cluster;
+    socket.send(JSON.stringify({ meta, display, colors, profile, escapes, escapedStars, radii, segregation, virials }));
 });
 
-let sending = false;
+let sending = false, sentProfile = null, sentEscapes = null, sentEscapedStars = null, sentRadii = null, sentSegregation = null, sentVirials = null;
 
 setInterval(async () => {
     if (sending || !socketServer.clients.size) return;
     sending = true;
 
     try {
-        const { meta, positions } = await cluster.frame();
-        const json = JSON.stringify({ meta, display: cluster.display });
+        const { meta, positions, radial, profile, escapes, escapedStars, radii, segregation, virials } = await cluster.frame();
+        const message = { meta, display: cluster.display };
+        if (profile !== sentProfile) message.profile = sentProfile = profile; // it changes once in 1000 steps
+        if (escapes !== sentEscapes) message.escapes = sentEscapes = escapes; // and these still more seldom
+        if (escapedStars !== sentEscapedStars) message.escapedStars = sentEscapedStars = escapedStars;
+        if (radii !== sentRadii) message.radii = sentRadii = radii; // these together with the profile
+        if (segregation !== sentSegregation) message.segregation = sentSegregation = segregation;
+        if (virials !== sentVirials) message.virials = sentVirials = virials;
+        const json = JSON.stringify(message);
 
         for (const socket of socketServer.clients) {
             if (socket.bufferedAmount > 4 * positions.byteLength) continue; // a slow viewer skips frames instead of piling them up
             socket.send(json);
-            socket.send(positions);
+            socket.send(socket.radial ? radial : positions); // as long as each other
         }
     } finally {
         sending = false;

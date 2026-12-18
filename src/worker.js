@@ -5,11 +5,13 @@ import { flag, partials, slot, views } from './shared.js';
 // [[ G = 1 ]] :: [[ dt = 1 ]] :: every thread owns the stars [lo, hi), all threads step in lockstep
 const { id, threads, count, softening, neighbors, paramsEvery, stepsPerFrame, buffers } = workerData; // stepsPerFrame: 0 is no recording
 const control = new Int32Array(buffers.control);
-const { x, y, z, vx, vy, vz, ax, ay, az, mass, density, phase } = views(buffers.state, count);
+const { x, y, z, vx, vy, vz, ax, ay, az, mass, density, potential, phase } = views(buffers.state, count);
 const partial = partials(buffers.partial, count, threads);
 const [lo, hi] = [id, id + 1].map(k => Math.floor(k * count / threads));
 const totalMass = mass.reduce((sum, m) => sum + m, 0);
-const { pull } = kernel(softening);
+const groups = [3, 7, Infinity]; // the heaviest stars of the groups of masses 1–3, 4–7 and 8–10, named so on the chart of segregation
+const groupOf = Uint8Array.from(mass, m => groups.findIndex(top => m <= top));
+const { pull, potential: depth } = kernel(softening); // depth of the potential of a unit mass at a distance
 let time = workerData.time, parity = 0; // the step counter goes on after an import
 
 // the last thread to arrive runs `serial` alone, while the others are still waiting
@@ -120,7 +122,23 @@ const densities = () => {
     }
 };
 
+// potential per unit mass of own stars in the field of all the others: positions only, other threads may still be kicking their velocities
+const potentials = () => {
+    for (let i = lo; i < hi; i++) {
+        let sum = 0;
+
+        for (let j = 0; j < count; j++) {
+            if (j === i) continue;
+            const dx = x[j] - x[i], dy = y[j] - y[i], dz = z[j] - z[i];
+            sum -= mass[j] * depth(Math.sqrt(dx * dx + dy * dy + dz * dz));
+        }
+
+        potential[i] = sum;
+    }
+};
+
 const distances = new Float64Array(count), order = new Uint32Array(count);
+const shells = Math.floor(count / 100); // of the profiles by distance: ~100 bound stars in one, the anisotropy is too noisy with fewer
 
 // the densest star alone jumps around from update to update, the density-weighted mean (Casertano & Hut 1985) is steady
 const params = () => {
@@ -137,25 +155,97 @@ const params = () => {
     // the weight is infinite only if all the nearest stars sit in one point, a lone star for one
     const densityCenter = Number.isFinite(weight) ? { x: wx / weight, y: wy / weight, z: wz / weight } : { x: x[c], y: y[c], z: z[c] };
 
+    // escaped: a positive energy, the kinetic one relative to the whole system; all the velocities are in sync here
+    let ix = 0, iy = 0, iz = 0;
+
     for (let i = 0; i < count; i++) {
+        ix += mass[i] * vx[i];
+        iy += mass[i] * vy[i];
+        iz += mass[i] * vz[i];
+    }
+
+    // the escaped stars are not the cluster any more: the half-mass radius and the density profile are of the bound ones
+    const escaped = { count: 0, mass: 0 }, escapedStars = [];
+    let bound = 0, boundMass = 0, energy = 0; // the energy of all the stars, each pair once: it is conserved, its change shows how exact the steps are
+
+    for (let i = 0; i < count; i++) {
+        const ux = vx[i] - ix / totalMass, uy = vy[i] - iy / totalMass, uz = vz[i] - iz / totalMass, u2 = ux * ux + uy * uy + uz * uz;
+        energy += mass[i] * (u2 + potential[i]) / 2;
+
+        if (u2 / 2 + potential[i] > 0) {
+            escaped.count++;
+            escaped.mass += mass[i];
+            escapedStars.push(i);
+            continue;
+        }
+
         const dx = x[i] - densityCenter.x, dy = y[i] - densityCenter.y, dz = z[i] - densityCenter.z;
         distances[i] = Math.sqrt(dx * dx + dy * dy + dz * dz);
-        order[i] = i;
+        order[bound++] = i;
+        boundMass += mass[i];
     }
 
-    order.sort((a, b) => distances[a] - distances[b]);
-    let sumMass = 0, halfMassRadius = 0;
+    const stars = order.subarray(0, bound).sort((a, b) => distances[a] - distances[b]); // the bound stars from the center out
 
-    for (const i of order) {
-        sumMass += mass[i];
+    // a Lagrangian radius: the given share of the bound mass is within it, the half-mass radius is the one of a half;
+    // of all the bound stars or of one group of masses
+    const groupMass = groups.map(() => 0);
+    for (const i of stars) groupMass[groupOf[i]] += mass[i];
 
-        if (sumMass > totalMass / 2) {
-            halfMassRadius = distances[i];
-            break;
+    const lagrangian = (share, group) => {
+        let sumMass = 0;
+
+        for (const i of stars) {
+            if (group !== undefined && groupOf[i] !== group) continue;
+            sumMass += mass[i];
+            if (sumMass > share * (group === undefined ? boundMass : groupMass[group])) return distances[i];
         }
+
+        return 0; // no star of them is bound
+    };
+
+    const radii = [0.1, 0.5, 0.9].map(share => lagrangian(share)), halfMassRadius = radii[1];
+    const segregation = groups.map((_, group) => lagrangian(0.5, group)); // the heavy stars sink, the light ones rise
+
+    // the virial ratio of the bound stars, 1 in equilibrium: twice their kinetic energy over the virial of the forces on them, both about
+    // their center of mass; through the forces it stays right with the softening, and the escaped stars are too far to pull them noticeably
+    const center = [x, y, z, vx, vy, vz].map(axis => stars.reduce((sum, i) => sum + mass[i] * axis[i], 0) / boundMass);
+    let kinetic = 0, virial = 0;
+
+    for (const i of stars) {
+        const ux = vx[i] - center[3], uy = vy[i] - center[4], uz = vz[i] - center[5];
+        kinetic += mass[i] * (ux * ux + uy * uy + uz * uz) / 2;
+        virial += mass[i] * ((x[i] - center[0]) * ax[i] + (y[i] - center[1]) * ay[i] + (z[i] - center[2]) * az[i]);
     }
 
-    parentPort.postMessage({ densityCenter, halfMassRadius });
+    const ratio = virial < 0 ? -2 * kinetic / virial : 0; // 0 while no star is bound
+
+    // the profiles by distance in spherical shells of equal numbers of bound stars around the density center: [median distance, mass / volume,
+    // velocity dispersion, anisotropy], the velocities about the common motion of the bound stars; the anisotropy is 0 for random directions,
+    // toward 1 for orbits in and out along the radius, below 0 for orbits around the center
+    const profile = [];
+
+    for (let s = 0, inner = 0; bound >= shells && s < shells; s++) {
+        const from = Math.floor(s * bound / shells), to = Math.floor((s + 1) * bound / shells);
+        let shellMass = 0, radial = 0, radial2 = 0, tangential2 = 0;
+
+        for (let j = from; j < to; j++) {
+            const i = stars[j], d = distances[i] || 1; // a star right in the center has no radial direction
+            const ux = vx[i] - center[3], uy = vy[i] - center[4], uz = vz[i] - center[5];
+            const vr = ((x[i] - densityCenter.x) * ux + (y[i] - densityCenter.y) * uy + (z[i] - densityCenter.z) * uz) / d;
+            shellMass += mass[i];
+            radial += vr;
+            radial2 += vr * vr;
+            tangential2 += ux * ux + uy * uy + uz * uz - vr * vr;
+        }
+
+        const n = to - from, outer = distances[stars[to - 1]], sr2 = radial2 / n - (radial / n) ** 2, st2 = tangential2 / n;
+        const shellDensity = shellMass / (4 / 3 * Math.PI * (outer ** 3 - inner ** 3));
+        profile.push([distances[stars[(from + to) >> 1]], shellDensity, Math.sqrt(Math.max(0, sr2 + st2)), sr2 > 0 ? 1 - st2 / (2 * sr2) : 0]);
+        inner = outer;
+    }
+
+    parentPort.postMessage({ time, densityCenter, escapedStars, halfMassRadius, radii, segregation, profile, escaped, virial: ratio, energy });
 };
 
 // last thread after the forces: what the sync point at the end of this step has to do
@@ -191,7 +281,11 @@ gather();
 let flags = flag.params | (stepsPerFrame ? flag.record : 0); // the start is the first frame
 
 for (;;) {
-    if (flags & flag.params) densities();
+    if (flags & flag.params) {
+        densities();
+        potentials();
+    }
+
     if (flags) barrier(() => serve(flags)); // positions and velocities of all stars are in sync here
     if (flags & flag.stop) break;
     kick();

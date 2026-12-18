@@ -7,50 +7,94 @@
         <title>Globular Cluster - Admin</title>
     </head>
     <body>
-        <div>
-            <input id="scale-input" type="number" step="0.01"/>
-            <button id="scale-button"> S C A L E </button>
+        <div class="controls">
+            <div>
+                <input id="scale-input" type="number" step="0.01"/>
+                <button id="scale-button">  S C A L E  </button>
+            </div>
+            <div>
+                <input id="grid-input" style="text-align: center;" disabled/>
+                <button id="grid-button">   G R I D   </button>
+            </div>
+            <div>
+                <input id="cell-input" type="number" step="1000"/>
+                <button id="cell-button">   C E L L   </button>
+            </div>
+            <div>
+                <input id="x-input" type="number" step="1000"/>
+                <button id="x-button">      X      </button>
+            </div>
+            <div>
+                <input id="y-input" type="number" step="1000"/>
+                <button id="y-button">      Y      </button>
+            </div>
+            <div>
+                <input id="mass-input" style="text-align: right;" disabled/>
+                <button id="mass-button" style="cursor: default;" disabled>   M A S S   </button>
+            </div>
+            <div>
+                <input id="time-input" style="text-align: right;" disabled/>
+                <button id="time-button" style="cursor: default;" disabled>   T I M E   </button>
+            </div>
+            <div>
+                <input id="energy-input" style="text-align: right;" disabled/>
+                <button id="energy-button" style="cursor: default;" disabled> E N E R G Y </button>
+            </div>
+            <div>
+                <input id="import-input" type="file"/>
+            </div>
+            <div>
+                <button id="export-button"> E X P O R T </button>
+            </div>
+            <div class="div-text">Reset and start simulation of...</div>
+            <div>
+                <button id="cluster-button">   C L U S T E R   </button>
+            </div>
+            <div>
+                <button id="collision-button"> C O L L I S I O N </button>
+            </div>
         </div>
-        <div>
-            <input id="grid-input" style="text-align: center;" disabled/>
-            <button id="grid-button">  G R I D  </button>
+        <canvas id="profile-canvas"></canvas>
+        <hr/>
+        <div class="kinematics">
+            <canvas id="anisotropy-canvas"></canvas>
+            <canvas id="dispersion-canvas"></canvas>
         </div>
-        <div>
-            <input id="cell-input" type="number" step="1000"/>
-            <button id="cell-button">  C E L L  </button>
+        <hr/>
+        <div class="phase">
+            <canvas id="phase-canvas"></canvas>
         </div>
-        <div>
-            <input id="x-input" type="number" step="1000"/>
-            <button id="x-button">     X     </button>
+        <hr/>
+        <div class="escapes">
+            <canvas id="escapes-canvas"></canvas>
+            <div id="escape-values" class="values">
+                <span style="color: rgb(255, 50, 0);"></span>
+            </div>
         </div>
-        <div>
-            <input id="y-input" type="number" step="1000"/>
-            <button id="y-button">     Y     </button>
+        <hr/>
+        <div class="virials">
+            <canvas id="virials-canvas"></canvas>
+            <div id="virial-values" class="values">
+                <span style="color: rgb(255, 255, 50);"></span>
+            </div>
         </div>
-        <div>
-            <input id="mass-input" style="text-align: right;" disabled/>
-            <button id="mass-button" style="cursor: default;" disabled>  M A S S  </button>
+        <hr/>
+        <div class="radii">
+            <canvas id="radii-canvas"></canvas>
+            <div id="radius-values" class="values">
+                <span data-place="1" style="color: rgb(255, 255, 255);"></span>
+                <span data-place="2" style="color: rgb(255, 255, 50);"></span>
+                <span data-place="3" style="color: rgb(255, 50, 0);"></span>
+            </div>
         </div>
-        <div>
-            <input id="time-input" style="text-align: right;" disabled/>
-            <button id="time-button" style="cursor: default;" disabled>  T I M E  </button>
-        </div>
-        <div>
-            <input id="hmr-input" style="text-align: right;" disabled/>
-            <button id="hmr-button" style="cursor: default;" disabled>   H M R   </button>
-        </div>
-        <div>
-            <input id="import-input" type="file"/>
-        </div>
-        <div>
-            <button id="export-button"> E X P O R T </button>
-        </div>
-        <div class="div-text">Reset and start simulation of...</div>
-        <div>
-            <button id="cluster-button"> C L U S T E R </button>
-        </div>
-        <div>
-            <button id="collision-button"> C O L L I S I O N </button>
+        <hr/>
+        <div class="segregation">
+            <canvas id="segregation-canvas"></canvas>
+            <div id="segregation-values" class="values">
+                <span data-place="3" style="color: rgb(255, 255, 255);"></span>
+                <span data-place="2" style="color: rgb(255, 255, 50);"></span>
+                <span data-place="1" style="color: rgb(255, 50, 0);"></span>
+            </div>
         </div>
         <script type="module" src="./admin.js"></script>
     </body>
